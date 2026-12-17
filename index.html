@@ -39,8 +39,9 @@ select,input[type=number]{min-width:0;max-width:100%;width:100%;background:white
 section#catalog{margin-top:49px;scroll-margin-top:15px}
 .head{display:flex;justify-content:space-between;gap:12px;align-items:end;border-bottom:1px solid var(--line);padding-bottom:17px}
 .head p{color:var(--dim);font-size:14px}
-.tools{display:grid;grid-template-columns:1.25fr 1fr 1fr 1.1fr auto;gap:13px;align-items:end;margin:15px 0}
-.tools .reserve{display:flex;align-items:center;gap:6px;min-height:40px}
+.tools{display:grid;grid-template-columns:1.25fr 1fr 1fr 1.1fr auto auto;gap:13px;align-items:end;margin:15px 0}
+.tools .reserve,.tools .favorite-filter{display:flex;align-items:center;gap:6px;min-height:40px;cursor:pointer}
+input[type=checkbox]{accent-color:var(--green)}
 .hint{font-size:13px;color:var(--dim);margin:5px 0 16px}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .card{min-width:0;border:1px solid var(--line);background:var(--white);overflow:hidden;border-radius:12px}
@@ -53,6 +54,9 @@ section#catalog{margin-top:49px;scroll-margin-top:15px}
 .material{display:flex;align-items:center;gap:10px;min-height:55px}
 .material img{width:50px;height:50px;flex-shrink:0;border-radius:5px;object-fit:cover}
 .material small,.details{color:var(--dim)}
+.material-title{flex:1;min-width:0}
+.favorite{display:inline-flex;align-items:center;gap:5px;margin-top:3px;font-size:13px;color:var(--green);cursor:pointer}
+.favorite input{margin:0}
 .pricing{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;justify-content:space-between;margin:12px 0 9px;border-top:1px solid var(--line);padding-top:10px}
 .pricing strong{font-size:17px}.pricing span{font-size:13px}
 .links{display:flex;gap:6px 13px;flex-wrap:wrap;font-size:13px}
@@ -95,6 +99,7 @@ dialog::backdrop{background:#242922bb}footer{margin-top:24px;color:var(--dim);fo
     <label>Рисунок <select id="family"><option value="">Все</option><option value="wood">Под дерево</option><option value="stone">Под камень и плитку</option></select></label>
     <label>Площадь пола, м² <input id="area" type="number" value="23" min="0.01" step="any" inputmode="decimal"></label>
     <label class="reserve"><input type="checkbox" id="reserve"> Запас 10%</label>
+    <label class="favorite-filter"><input type="checkbox" id="favorites-only"> Только отмеченные</label>
   </div>
   <p class="hint">Цены с фотографий. Смета только за покрытие, без округления до упаковок. Для образцов с маркировкой ПВХ тип SPC может быть не подтверждён.</p>
   <div class="grid" id="grid"></div>
@@ -110,6 +115,26 @@ dialog::backdrop{background:#242922bb}footer{margin-top:24px;color:var(--dim);fo
 <script>
 const {cards, photos} = JSON.parse(document.getElementById('data').textContent);
 const byId = id => document.getElementById(id);
+const favoritesOnly = byId('favorites-only');
+const favoritesKey = 'kitchen-vinyl-favorites-v1';
+let savedFavorites;
+try {
+  savedFavorites = JSON.parse(localStorage.getItem(favoritesKey));
+} catch {
+  savedFavorites = null;
+}
+const knownKeys = new Set(cards.map(item => item.key));
+const favorites = new Set(Array.isArray(savedFavorites?.keys)
+  ? savedFavorites.keys.filter(key => knownKeys.has(key))
+  : []);
+favoritesOnly.checked = savedFavorites?.only === true;
+function saveFavorites() {
+  try {
+    localStorage.setItem(favoritesKey, JSON.stringify({keys: [...favorites], only: favoritesOnly.checked}));
+  } catch {
+    // Keep the selections available in this tab when storage is disabled.
+  }
+}
 const money = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2});
 const format = value => money.format(value) + ' ₽';
 const rate = item => item.price === null ? 'Цена не указана' : format(item.price) + '/м²';
@@ -161,9 +186,24 @@ function createCard(item) {
   };
   const body = element('div', {className: 'card-body'});
   const material = element('div', {className: 'material'});
-  const title = element('div');
+  const title = element('div', {className: 'material-title'});
+  const favorite = element('input', {type: 'checkbox', checked: favorites.has(item.key)});
+  favorite.setAttribute('aria-label', 'Отметить: ' + item.name);
+  const favoriteLabel = element('label', {className: 'favorite'});
+  favoriteLabel.append(favorite, document.createTextNode('Отметить'));
+  favorite.onchange = () => {
+    if (favorite.checked) favorites.add(item.key);
+    else favorites.delete(item.key);
+    saveFavorites();
+    if (favoritesOnly.checked) {
+      listCards();
+      const next = nodes.find(node => !node.card.hidden)?.favorite;
+      (next || favoritesOnly).focus({preventScroll: true});
+    }
+  };
   title.append(element('h3', {textContent: item.name}),
-    element('small', {textContent: item.store + (item.article ? ' · ' + item.article : '')}));
+    element('small', {textContent: item.store + (item.article ? ' · ' + item.article : '')}),
+    element('br'), favoriteLabel);
   material.append(element('img', {src: item.sample, alt: '', loading: 'lazy', width: 50, height: 50}), title);
   const pricing = element('p', {className: 'pricing'});
   const total = element('strong');
@@ -183,7 +223,7 @@ function createCard(item) {
   }
   body.append(material, pricing, links, element('p', {className: 'details', textContent: item.linkStatus}));
   card.append(show, body);
-  return {item, card, total};
+  return {item, card, total, favorite};
 }
 const nodes = cards.map(createCard);
 function listCards() {
@@ -197,19 +237,27 @@ function listCards() {
   });
   const fragment = document.createDocumentFragment();
   for (const {item, card} of nodes) {
-    card.hidden = Boolean((store && store !== item.store) || (family && family !== item.family));
+    card.hidden = Boolean((store && store !== item.store) || (family && family !== item.family) ||
+      (favoritesOnly.checked && !favorites.has(item.key)));
     visible += Number(!card.hidden);
     fragment.append(card);
   }
   byId('grid').append(fragment);
   byId('count').textContent = 'Показано ' + visible + ' из ' + cards.length;
   byId('empty').hidden = visible !== 0;
+  byId('empty').textContent = favoritesOnly.checked && favorites.size === 0
+    ? 'Отметь понравившиеся образцы, чтобы увидеть их здесь.'
+    : 'С этим сочетанием фильтров образцов нет.';
 }
 function updateTotals() {
   for (const {item, total} of nodes) total.textContent = renderTotal(item);
   updateView();
 }
 for (const id of ['order', 'store', 'family']) byId(id).addEventListener('change', listCards);
+favoritesOnly.addEventListener('change', () => {
+  saveFavorites();
+  listCards();
+});
 for (const id of ['first', 'second', 'compare']) byId(id).addEventListener('change', updateView);
 byId('area').addEventListener('input', updateTotals);
 byId('reserve').addEventListener('change', updateTotals);
